@@ -26,7 +26,7 @@
   }
 
   // Trace of recent pop-out and fullscreen activity, for bug reports: copy(__videoQolTrace.join('\n')) in the page's console.
-  const BUILD = 'pip-4';
+  const BUILD = 'pip-5';
   const trace = (window.__videoQolTrace = []);
   const dbg = (...args) => {
     trace.push(`${new Date().toISOString().slice(11, 23)} ${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`);
@@ -75,12 +75,12 @@
     '.ytp-caption-window-container',
   ];
 
-  function captionText() {
+  function findCaptionContainer() {
     for (const sel of CAPTION_SELECTORS) {
       const el = document.querySelector(sel);
-      if (el) return el.innerText.trim();
+      if (el) return el;
     }
-    return '';
+    return null;
   }
 
   const formatTime = (t) => {
@@ -278,11 +278,11 @@
     progressEl.addEventListener('pointerup', endScrub);
     progressEl.addEventListener('pointercancel', endScrub);
 
-    let progressFrame = 0;
     const syncProgress = () => {
       const ok = seekable();
-      progressEl.hidden = !ok;
-      timeEl.textContent = ok ? `${formatTime(video.currentTime)} / ${formatTime(video.duration)}` : formatTime(video.currentTime);
+      if (progressEl.hidden === ok) progressEl.hidden = !ok;
+      const time = ok ? `${formatTime(video.currentTime)} / ${formatTime(video.duration)}` : formatTime(video.currentTime);
+      if (timeEl.textContent !== time) timeEl.textContent = time;
       if (ok) {
         if (!scrubbing) showFraction(video.currentTime / video.duration);
         const b = video.buffered;
@@ -290,24 +290,49 @@
         for (let i = 0; i < b.length; i++) if (b.start(i) <= video.currentTime + 0.5) end = Math.max(end, b.end(i));
         bufferedEl.style.width = `${(end / video.duration) * 100}%`;
       }
-      progressFrame = win.requestAnimationFrame(syncProgress);
     };
+    // Smooth updates only while the controls are visible; the media events keep it current otherwise.
+    let progressFrame = 0;
+    let hovering = false;
+    const tick = () => {
+      progressFrame = 0;
+      syncProgress();
+      if (hovering || scrubbing || bar.classList.contains('pinned')) progressFrame = win.requestAnimationFrame(tick);
+    };
+    const startTicking = () => { if (!progressFrame) progressFrame = win.requestAnimationFrame(tick); };
+    doc.documentElement.addEventListener('pointermove', () => { hovering = true; startTicking(); });
+    doc.documentElement.addEventListener('pointerleave', () => { hovering = false; });
+    const progressEvents = ['timeupdate', 'durationchange', 'progress', 'seeked'];
+    for (const type of progressEvents) video.addEventListener(type, syncProgress);
     syncProgress();
 
+    // Watch only the site's caption box, re-finding it when the player replaces it.
+    let captionContainer = null;
     let captionQueued = false;
     const syncCaptions = () => {
       captionQueued = false;
-      const text = captionText();
+      const text = captionContainer && captionContainer.isConnected ? captionContainer.innerText.trim() : '';
       if (captionLine.textContent !== text) captionLine.textContent = text;
-      captionEl.hidden = !text;
+      if (captionEl.hidden !== !text) captionEl.hidden = !text;
     };
     const captionObserver = new MutationObserver(() => {
       if (captionQueued) return;
       captionQueued = true;
       win.requestAnimationFrame(syncCaptions);
     });
-    captionObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
-    syncCaptions();
+    const watchCaptions = () => {
+      const found = findCaptionContainer();
+      if (found === captionContainer) return;
+      captionObserver.disconnect();
+      captionContainer = found;
+      if (found) captionObserver.observe(found, { childList: true, subtree: true, characterData: true });
+      syncCaptions();
+    };
+    watchCaptions();
+    const captionPoll = win.setInterval(watchCaptions, 1000);
+
+    const quality = () => (video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null);
+    const q0 = quality();
 
     video.addEventListener('play', syncPlay);
     video.addEventListener('pause', syncPlay);
@@ -359,7 +384,11 @@
       if (restored) return;
       restored = true;
       captionObserver.disconnect();
+      win.clearInterval(captionPoll);
       win.cancelAnimationFrame(progressFrame);
+      for (const type of progressEvents) video.removeEventListener(type, syncProgress);
+      const q1 = quality();
+      if (q0 && q1) dbg(`pop-out closed | dropped frames: ${q1.droppedVideoFrames - q0.droppedVideoFrames} of ${q1.totalVideoFrames - q0.totalVideoFrames}`);
       const wasPlaying = !video.paused;
       video.removeEventListener('play', syncPlay);
       video.removeEventListener('pause', syncPlay);

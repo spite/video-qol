@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Video QoL",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Speed control, frame screenshots, downloads and a pop-out player with its own controls, for videos on any site.",
   "icons": {
     "16": "icons/icon16.png",
